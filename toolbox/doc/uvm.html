@@ -35,7 +35,9 @@ uvm add NAME@SPEC
 uvm add NAME --version SPEC
 uvm add URL
 uvm add URL --tag TAG | --branch BRANCH | --rev COMMIT | --version SPEC
-uvm add URL --name NAME</code></pre>
+uvm add URL --name NAME
+uvm add FOLDER --editable
+uvm add NAME --yes</code></pre>
 <p>Add a dependency, then lock, install and activate. <code>NAME</code> is looked up in
 the <a href="registries.html">registries</a>; <code>URL</code> is any git URL or a local
 folder. The package name for a URL is the repository name, unless you give
@@ -44,11 +46,48 @@ folder. The package name for a URL is the repository name, unless you give
 version, e.g. <code>"^1.4.0"</code>. A repository without version tags is added on its
 default branch. If anything fails, <code>uvm.json</code> and <code>uvm.lock</code> are
 left as they were.</p>
+<p><b>Names no registry knows</b> are looked up on GitHub. In an interactive session uvm
+lists the matching MATLAB repositories and asks which one you mean; <code>--yes</code>
+takes the best match (an exact name match, otherwise the most stars) without asking. In
+<code>matlab -batch</code> it lists the matches with the commands that add them instead.
+The real URL is written to <code>uvm.json</code>, so nothing is searched again later.</p>
+<p><b><code>--editable</code></b> uses a local folder in place instead of copying a commit
+into the cache, so changes to its files take effect immediately; use it while you develop
+a package next to a project. The folder needs no git and is stored relative to the project,
+e.g. <code>{"path": "../my_lib"}</code>. Its own <code>uvm.json</code> dependencies are
+installed as usual, and it overrides any other requirement for the same name (with a
+<code>uvm:pathVersion</code> warning if its version does not fit). Local folders are only
+allowed in a project's own <code>uvm.json</code>, not in packages.</p>
 
 <h3 id="remove">uvm remove</h3>
 <pre><code>uvm remove NAME</code></pre>
 <p>Remove a direct dependency and sync. Packages that were only needed by it disappear
 from the lock.</p>
+
+<h3 id="update">uvm update</h3>
+<pre><code>uvm update
+uvm update NAME ...
+changes = uvm("update", NAME)</code></pre>
+<p>Move packages to the newest versions <code>uvm.json</code> allows: all of them, or
+only the named ones (any package in the lock, including indirect ones) plus whatever they
+now need. Everything else keeps its locked version. Prints what changed, e.g.
+<code>Updated export_fig 3.58.0 -&gt; 3.59.0</code>, and returns a struct array with
+fields <code>name</code>, <code>from</code>, <code>to</code> and <code>change</code>.
+To go past a constraint such as <code>^3</code>, widen it with
+<code>uvm add NAME@^4</code>.</p>
+
+<h3 id="outdated">uvm outdated</h3>
+<pre><code>uvm outdated
+rows = uvm("outdated")</code></pre>
+<p>List the packages for which something newer exists. <b>Wanted</b> is what
+<code>uvm update</code> would install within your constraints, <b>Latest</b> the newest
+version tag. Fetches from the servers but never changes <code>uvm.lock</code>.</p>
+
+<h3 id="where">uvm where</h3>
+<pre><code>uvm where NAME
+folder = uvm("where", NAME)</code></pre>
+<p>The folder a package is installed in: its cache folder, or the folder itself for an
+editable package.</p>
 
 <h3 id="search">uvm search</h3>
 <pre><code>uvm search QUERY
@@ -90,12 +129,15 @@ lock is missing or out of date, instead of re-resolving; see
 
 <h3 id="list">uvm list</h3>
 <pre><code>uvm list
+uvm list --paths
 packages = uvm("list")</code></pre>
-<p>Show the locked packages. With an output, returns a struct array with fields
+<p>Show the locked packages; <code>--paths</code> shows where they are installed instead of
+where they come from. With an output, returns a struct array with fields
 <code>name</code>, <code>version</code>, <code>source</code>, <code>kind</code>
-(<code>semver</code>, <code>tag</code>, <code>branch</code> or <code>rev</code>),
-<code>ref</code>, <code>commit</code>, <code>paths</code>, <code>toolboxes</code>,
-<code>matlab</code> and <code>dependencies</code>.</p>
+(<code>semver</code>, <code>tag</code>, <code>branch</code>, <code>rev</code> or
+<code>path</code>), <code>ref</code>, <code>commit</code>, <code>paths</code>,
+<code>toolboxes</code>, <code>matlab</code>, <code>dependencies</code> and
+<code>path</code> (the install folder).</p>
 
 <h3 id="run">uvm run</h3>
 <pre><code>uvm run SCRIPT
@@ -156,9 +198,31 @@ registries = uvm("registry", "list")</code></pre>
 <h3 id="cache">uvm cache</h3>
 <pre><code>uvm cache dir
 folder = uvm("cache", "dir")
+uvm cache prune
+uvm cache prune --dry-run
 uvm cache clean</code></pre>
-<p>Show the cache folder (<code>UVM_HOME</code>, default <code>~/.uvm</code>), or delete
-the downloaded repositories and packages in it.</p>
+<p>Show the cache folder (<code>UVM_HOME</code>, default <code>~/.uvm</code>).
+<code>prune</code> deletes only what no project uses any more: package versions that are
+in no <code>uvm.lock</code> of a project synced on this machine, repositories nothing
+installs from, and unfinished downloads. <code>--dry-run</code> lists them without
+deleting. Projects whose folder is gone no longer count. A project uvm does not know about
+(not synced since this feature) only has to download again. <code>clean</code> deletes all
+downloaded repositories and packages.</p>
+
+<h3 id="self">uvm self</h3>
+<pre><code>uvm self version
+uvm self update
+uvm self update REF
+uvm self uninstall
+info = uvm("self", "version")</code></pre>
+<p>Manage uvm itself, separately from your projects. <code>version</code> shows the
+version, commit or release tag, installation folder and source. <code>update</code> moves
+to the newest release tag of uvm's repository (or <code>main</code> if it has none), or to
+<code>REF</code>, a tag or branch; uvm reloads itself, so there is no need to restart.
+<code>uninstall</code> removes the <code>startup.m</code> hook and the installation; your
+projects and the package cache stay.</p>
+<p>These only work on installations made by <code>install_uvm</code>. A development
+clone (a git repository you work in) is never changed; update it with git.</p>
 
 <h3 id="setup">uvm setup</h3>
 <pre><code>uvm setup

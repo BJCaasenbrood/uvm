@@ -30,12 +30,20 @@ function results = parseSearchResults(source, response, query)
                 add = ['uvm add ' url];
                 [~, names{i}] = fileparts(name);
             otherwise
-                % Only title and url are known to exist in this API's items.
+                % MATLAB Central items have title, url, description and author.author_name.
                 name = text(item, 'title');
                 url = text(item, 'url');
                 stars = NaN;
                 add = '';
                 names{i} = name;
+        end
+        note = '';
+        author = uvm.internal.fieldOr(item, 'author', struct());
+        if strcmp(source, 'fex') && isstruct(author)
+            authorName = text(author, 'author_name');
+            if ~isempty(authorName)
+                note = ['by ' authorName];
+            end
         end
         description = text(item, 'description');
         if isempty(description)
@@ -43,7 +51,7 @@ function results = parseSearchResults(source, response, query)
         end
         description = strtrim(regexprep(description, '\s+', ' '));
         results(end + 1, 1) = struct('source', source, 'name', name, 'url', url, ...
-            'description', description, 'stars', stars, 'note', '', 'add', add); %#ok<AGROW>
+            'description', description, 'stars', stars, 'note', note, 'add', add); %#ok<AGROW>
     end
 
     simplify = @(s) lower(regexprep(s, '[-_\s]', ''));

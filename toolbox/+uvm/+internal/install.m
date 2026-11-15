@@ -6,8 +6,12 @@ function install(project, lock)
     entries = uvm.internal.packagePaths(project.root, project.manifest.paths, project.manifest.name);
     installed = 0;
     for p = lock.packages(:)'
-        dest = uvm.internal.packageDir(p);
-        if ~isfolder(dest)
+        dest = uvm.internal.packageDir(p, project.root);
+        if strcmp(p.kind, 'path')
+            if ~isfolder(dest)
+                error('uvm:missingPath', 'Folder %s of package "%s" does not exist.', dest, p.name);
+            end
+        elseif ~isfolder(dest)
             extract(p, dest);
             installed = installed + 1;
         end
@@ -23,6 +27,7 @@ function install(project, lock)
     end
     writeText(fullfile(stateDir, '.gitignore'), sprintf('# Created by uvm; nothing in here belongs in version control.\n*\n'));
     writeText(fullfile(stateDir, 'paths.txt'), sprintf('%s\n', entries{:}));
+    uvm.internal.knownProjects('add', project.root);
 end
 
 function extract(p, dest)

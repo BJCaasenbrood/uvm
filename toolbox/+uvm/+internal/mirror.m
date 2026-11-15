@@ -4,7 +4,7 @@ function mirrorDir = mirror(url, fetched, fetch)
 %   (or []) recording which URLs were already fetched by the current
 %   command, so each remote is contacted at most once per command.
 
-    mirrorDir = fullfile(uvm.internal.home(), 'git', regexprep(url, '[^A-Za-z0-9._-]', '_'));
+    mirrorDir = uvm.internal.mirrorDir(url);
     if ~isfolder(mirrorDir)
         uvm.internal.say('Cloning %s', url);
         staging = uvm.internal.stagingFolder(mirrorDir);

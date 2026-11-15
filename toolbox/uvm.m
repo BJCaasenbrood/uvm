@@ -6,13 +6,19 @@ function varargout = uvm(command, varargin)
 %     uvm add NAME[@SPEC]            Add a dependency from a registry, e.g. uvm add signal_utils@^1.2
 %     uvm add URL [--tag T | --branch B | --rev R | --version SPEC] [--name NAME]
 %                                    Add a dependency straight from a git repository
+%     uvm add FOLDER --editable      Use a local folder in place, so edits show up at once
+%                                    A name no registry knows is looked up on GitHub;
+%                                    --yes takes the best match without asking
 %     uvm remove NAME                Remove a dependency
+%     uvm update [NAME ...]          Move packages (default: all) to the newest allowed versions
+%     uvm outdated                   Show packages with newer versions available
+%     uvm where NAME                 Show the folder a package is installed in
 %     uvm search QUERY [--registry] [--github] [--fex] [--limit N]
 %                                    Search registries, GitHub and the File Exchange;
 %                                    R = uvm("search", QUERY) returns the results
 %     uvm lock [--upgrade]           Resolve dependencies and write uvm.lock
 %     uvm sync [--upgrade | --frozen]  Lock if needed, install, and activate the project
-%     uvm list                       Show locked packages; P = uvm("list") returns them
+%     uvm list [--paths]             Show locked packages; P = uvm("list") returns them
 %     uvm run SCRIPT [--frozen]      Sync, then run SCRIPT in the base workspace
 %     uvm test [FOLDER] [--frozen] [--junit FILE]
 %                                    Sync, then run the tests (default: the tests folder)
@@ -30,7 +36,10 @@ function varargout = uvm(command, varargin)
 %     uvm registry add NAME URL      Register a package index (a git repo with index.json)
 %     uvm registry remove NAME
 %     uvm registry list
-%     uvm cache dir | clean          Show or delete the package cache
+%     uvm cache dir | clean | prune [--dry-run]
+%                                    Show the cache, empty it, or delete what no project uses
+%     uvm self version | update [REF] | uninstall
+%                                    Manage uvm itself (update: newest release, or REF)
 %     uvm setup [--remove] [--file F]  Add the startup.m hook that activates projects
 %     uvm doc [PAGE]                 Open the documentation
 %     uvm version                    Show the uvm and git versions
@@ -67,6 +76,21 @@ function varargout = uvm(command, varargin)
             cmdAdd(args);
         case 'remove'
             cmdRemove(args);
+        case 'update'
+            changes = cmdUpdate(args);
+            if nargout > 0
+                varargout{1} = changes;
+            end
+        case 'outdated'
+            rows = cmdOutdated(nargout > 0 || quiet);
+            if nargout > 0
+                varargout{1} = rows;
+            end
+        case 'where'
+            folder = cmdWhere(args, nargout > 0);
+            if nargout > 0
+                varargout{1} = folder;
+            end
         case 'search'
             results = cmdSearch(args, nargout > 0 || quiet);
             if nargout > 0
@@ -80,9 +104,14 @@ function varargout = uvm(command, varargin)
             if opts.upgrade && opts.frozen
                 error('uvm:badArgs', '--upgrade and --frozen cannot be combined.');
             end
-            uvm.internal.syncProject(uvm.internal.loadProject(pwd), opts.upgrade, opts.frozen);
+            project = uvm.internal.loadProject(pwd);
+            before = uvm.internal.readLock(project.lockFile);
+            uvm.internal.syncProject(project, opts.upgrade, opts.frozen);
+            if opts.upgrade
+                reportChanges(before, uvm.internal.readLock(project.lockFile), {});
+            end
         case 'list'
-            packages = cmdList(nargout > 0);
+            packages = cmdList(args, nargout > 0);
             if nargout > 0
                 varargout{1} = packages;
             end
@@ -123,9 +152,17 @@ function varargout = uvm(command, varargin)
             if nargout > 0
                 varargout{1} = folder;
             end
+        case 'self'
+            info = cmdSelf(args, nargout > 0);
+            if nargout > 0
+                varargout{1} = info;
+            end
         case 'setup'
             opts = uvm.internal.parseArgs(args, {'--remove'}, {'--file'});
-            uvm.internal.setupStartup(opts.file, opts.remove);
+            file = uvm.internal.setupStartup(opts.file, opts.remove);
+            if nargout > 0
+                varargout{1} = file;
+            end
         case 'doc'
             cmdDoc(args);
         case 'version'
@@ -172,10 +209,11 @@ function cmdInit(args)
 end
 
 function cmdAdd(args)
-    [opts, positional] = uvm.internal.parseArgs(args, {}, ...
+    [opts, positional] = uvm.internal.parseArgs(args, {'--editable', '--yes'}, ...
         {'--tag', '--branch', '--rev', '--version', '--name'});
     if numel(positional) ~= 1
-        error('uvm:badArgs', 'Usage: uvm add NAME[@SPEC]  or  uvm add URL [--tag T | --branch B | --rev R]');
+        error('uvm:badArgs', ['Usage: uvm add NAME[@SPEC]  or  uvm add URL [--tag T | --branch B | --rev R]' ...
+            '  or  uvm add FOLDER --editable']);
     end
     target = positional{1};
     project = uvm.internal.loadProject(pwd);
@@ -188,7 +226,20 @@ function cmdAdd(args)
 
     % autoSpec: no version given, so pin to ^<resolved version> afterwards.
     autoSpec = false;
-    if isGitSource(target)
+    if opts.editable
+        if ~isfolder(target)
+            error('uvm:badArgs', '--editable needs a local folder; "%s" is not one.', target);
+        end
+        if ~isempty(given) || ~isempty(opts.version)
+            error('uvm:badArgs', 'A local folder has no versions, so --tag, --branch, --rev and --version do not apply.');
+        end
+        folder = uvm.internal.absoluteSource(target, pwd);
+        name = opts.name;
+        if isempty(name)
+            name = folderPackageName(folder);
+        end
+        spec = struct('path', relativePath(folder, project.root));
+    elseif isGitSource(target)
         url = uvm.internal.absoluteSource(target, pwd);
         name = opts.name;
         if isempty(name)
@@ -255,9 +306,56 @@ function cmdAdd(args)
     catch err
         restoreFile(project.manifestFile, manifestBackup);
         restoreFile(project.lockFile, lockBackup);
+        if ~isstruct(spec) && strcmp(err.identifier, 'uvm:unknownPackage') && startsWith(err.message, ['"' name '"'])
+            % No registry knows the name: look for a MATLAB repository of that name on GitHub.
+            url = findOnGithub(name, opts.yes);
+            fallback = {url, '--name', name};
+            if ~autoSpec
+                fallback = [fallback, {'--version', spec}];
+            end
+            cmdAdd(fallback);
+            return
+        end
         rethrow(err);
     end
     uvm.internal.say('Added %s', name);
+end
+
+function url = findOnGithub(name, yes)
+%FINDONGITHUB  Git URL of the GitHub repository the user means by NAME.
+%   Exact name matches come first. Interactive sessions get to choose; with
+%   --yes the first match is taken; otherwise the matches are listed.
+    noRegistries = uvm.internal.toStructArray([], {'name', 'url'});
+    [results, failed] = uvm.internal.search(name, {'github'}, 5, noRegistries);
+    if isempty(results)
+        reason = 'no MATLAB repository on GitHub matches it either';
+        if ~isempty(failed)
+            reason = 'and GitHub could not be searched (see the warning above)';
+        end
+        error('uvm:unknownPackage', '"%s" is not in any registry, %s.', name, reason);
+    end
+    lines = cell(numel(results), 1);
+    for i = 1:numel(results)
+        lines{i} = sprintf('  %d) %s  (%d stars)  %s', i, results(i).name, results(i).stars, ...
+            shorten(results(i).description, 60));
+    end
+    if yes
+        choice = 1;
+    elseif ~batchStartupOptionUsed
+        fprintf('"%s" is not in any registry. Matching MATLAB repositories on GitHub:\n%s\n', name, strjoin(lines, newline));
+        reply = strtrim(input(sprintf('Install which one? [1-%d, Enter to cancel] ', numel(results)), 's'));
+        choice = str2double(reply);
+        if isempty(reply) || ~(choice >= 1 && choice <= numel(results) && choice == round(choice))
+            error('uvm:cancelled', 'Cancelled; nothing was added.');
+        end
+    else
+        commands = arrayfun(@(r) sprintf('  uvm add %s --name %s', r.url, name), results, 'UniformOutput', false);
+        error('uvm:unknownPackage', ['"%s" is not in any registry. Matching MATLAB repositories on GitHub:\n%s\n' ...
+            'Add one with:\n%s\nor run "uvm add %s --yes" to take the first.'], ...
+            name, strjoin(lines, newline), strjoin(commands, newline), name);
+    end
+    uvm.internal.say('Using %s from GitHub', results(choice).name);
+    url = results(choice).url;
 end
 
 function cmdRemove(args)
@@ -275,6 +373,121 @@ function cmdRemove(args)
     uvm.internal.writeManifest(project.manifestFile, raw);
     uvm.internal.syncProject(uvm.internal.loadProject(project.root), false, false);
     uvm.internal.say('Removed %s', name);
+end
+
+function changes = cmdUpdate(args)
+    [~, names] = uvm.internal.parseArgs(args, {}, {});
+    project = uvm.internal.loadProject(pwd);
+    before = uvm.internal.readLock(project.lockFile);
+    if isempty(names)
+        lock = uvm.internal.resolve(project, before, true);
+    else
+        if isempty(before)
+            error('uvm:notLocked', 'No uvm.lock yet. Run "uvm sync" first.');
+        end
+        unknown = setdiff(names, {before.packages.name});
+        if ~isempty(unknown)
+            error('uvm:notADependency', '%s is not a package of this project (it has: %s).', ...
+                strjoin(unknown, ', '), strjoin({before.packages.name}, ', '));
+        end
+        % Only the named packages are unlocked; whatever they now need may move too.
+        lock = uvm.internal.resolve(project, before, false, names);
+    end
+    uvm.internal.writeLock(project.lockFile, lock);
+    uvm.internal.install(project, lock);
+    uvm.internal.checkEnvironment(project, lock);
+    uvm.internal.activate(project.root);
+    changes = reportChanges(before, lock, names);
+end
+
+function changes = reportChanges(before, after, focus)
+%REPORTCHANGES  Print what an update changed; FOCUS names the packages asked about.
+    changes = uvm.internal.lockChanges(before, after);
+    moved = changes(~strcmp({changes.change}, 'unchanged'));
+    for c = moved(:)'
+        switch c.change
+            case 'updated'
+                uvm.internal.say('Updated %s %s -> %s', c.name, c.from, c.to);
+            case 'added'
+                uvm.internal.say('Added %s %s', c.name, c.to);
+            otherwise
+                uvm.internal.say('Removed %s %s', c.name, c.from);
+        end
+    end
+    if isempty(moved)
+        if isempty(focus)
+            uvm.internal.say('Everything is up to date.');
+        end
+        for c = changes(ismember({changes.name}, focus))
+            uvm.internal.say('%s is up to date (%s)', c.name, c.to);
+        end
+    end
+end
+
+function rows = cmdOutdated(returnOnly)
+    project = uvm.internal.loadProject(pwd);
+    current = uvm.internal.readLock(project.lockFile);
+    if isempty(current)
+        error('uvm:notLocked', 'No uvm.lock yet. Run "uvm sync" first.');
+    end
+    wanted = uvm.internal.resolve(project, current, true);   % what "uvm update" would pick; not saved
+    rows = struct('name', {}, 'current', {}, 'wanted', {}, 'latest', {});
+    for p = current.packages(:)'
+        w = wanted.packages(strcmp({wanted.packages.name}, p.name));
+        if strcmp(p.kind, 'path') || isempty(w)
+            continue
+        end
+        latest = uvm.internal.versionLabel(w);
+        if ~isempty(p.version) && any(strcmp(p.kind, {'semver', 'tag'}))
+            tags = uvm.internal.listTags(uvm.internal.mirrorDir(p.source));
+            if ~isempty(tags)
+                newest = sortrows(vertcat(tags.version));
+                latest = sprintf('%d.%d.%d', newest(end, :));
+            end
+        end
+        if strcmp(w.commit, p.commit) && strcmp(latest, uvm.internal.versionLabel(p))
+            continue
+        end
+        rows(end + 1) = struct('name', p.name, 'current', uvm.internal.versionLabel(p), ...
+            'wanted', uvm.internal.versionLabel(w), 'latest', latest); %#ok<AGROW>
+    end
+    if returnOnly
+        return
+    end
+    if isempty(rows)
+        fprintf('All packages are up to date.\n');
+        return
+    end
+    fprintf('%-20s %-22s %-22s %s\n', 'Package', 'Current', 'Wanted', 'Latest');
+    for r = rows(:)'
+        fprintf('%-20s %-22s %-22s %s\n', r.name, r.current, r.wanted, r.latest);
+    end
+    fprintf(['\nWanted is what "uvm update" installs within the constraints in uvm.json. To move to a\n' ...
+        'newer Latest, widen the constraint, e.g. uvm add NAME@^4.\n']);
+end
+
+function folder = cmdWhere(args, returnOnly)
+    [~, positional] = uvm.internal.parseArgs(args, {}, {});
+    if numel(positional) ~= 1
+        error('uvm:badArgs', 'Usage: uvm where NAME');
+    end
+    project = uvm.internal.loadProject(pwd);
+    lock = uvm.internal.readLock(project.lockFile);
+    if isempty(lock)
+        error('uvm:notLocked', 'No uvm.lock yet. Run "uvm sync" first.');
+    end
+    p = lock.packages(strcmp({lock.packages.name}, positional{1}));
+    if isempty(p)
+        error('uvm:notADependency', '"%s" is not a package of this project.', positional{1});
+    end
+    folder = uvm.internal.packageDir(p, project.root);
+    if returnOnly
+        return
+    end
+    fprintf('%s\n', folder);
+    if ~isfolder(folder)
+        fprintf('(not installed yet; run "uvm sync")\n');
+    end
 end
 
 function results = cmdSearch(args, returnOnly)
@@ -349,13 +562,20 @@ function s = shorten(s, width)
     end
 end
 
-function packages = cmdList(returnOnly)
+function packages = cmdList(args, returnOnly)
+    opts = uvm.internal.parseArgs(args, {'--paths'}, {});
     project = uvm.internal.loadProject(pwd);
     lock = uvm.internal.readLock(project.lockFile);
     if isempty(lock)
         error('uvm:notLocked', 'No uvm.lock yet. Run "uvm sync" first.');
     end
     packages = lock.packages;
+    folders = arrayfun(@(p) uvm.internal.packageDir(p, project.root), packages, 'UniformOutput', false);
+    if isempty(packages)
+        packages = cell2struct(cell(numel(fieldnames(packages)) + 1, 0), [fieldnames(packages); {'path'}], 1);
+    else
+        [packages.path] = folders{:};
+    end
     if returnOnly
         return
     end
@@ -363,13 +583,17 @@ function packages = cmdList(returnOnly)
         fprintf('No dependencies.\n');
         return
     end
-    fprintf('%-20s %-16s %-10s %s\n', 'Package', 'Version', 'Commit', 'Source');
+    last = 'Source';
+    if opts.paths
+        last = 'Path';
+    end
+    fprintf('%-20s %-24s %-10s %s\n', 'Package', 'Version', 'Commit', last);
     for p = packages(:)'
-        label = p.version;
-        if ~strcmp(p.kind, 'semver')
-            label = sprintf('%s:%s', p.kind, p.ref);
+        where = p.source;
+        if opts.paths
+            where = p.path;
         end
-        fprintf('%-20s %-16s %-10s %s\n', p.name, label, p.commit(1:min(8, end)), p.source);
+        fprintf('%-20s %-24s %-10s %s\n', p.name, uvm.internal.versionLabel(p), p.commit(1:min(8, end)), where);
     end
 end
 
@@ -496,8 +720,9 @@ function result = cmdRegistry(args, returnOnly)
     result = cfg.registries;
 end
 
-function folder = cmdCache(args, returnOnly)
+function result = cmdCache(args, returnOnly)
     folder = uvm.internal.home();
+    result = folder;
     if isempty(args)
         args = {'dir'};
     end
@@ -515,9 +740,163 @@ function folder = cmdCache(args, returnOnly)
                 end
             end
             uvm.internal.say('Cleaned %s', folder);
+        case 'prune'
+            opts = uvm.internal.parseArgs(args(2:end), {'--dry-run'}, {});
+            removed = uvm.internal.cachePrune(opts.dry_run);
+            result = removed;
+            if returnOnly
+                return
+            end
+            if isempty(removed)
+                uvm.internal.say('Nothing to prune: every cached package is used by a project.');
+                return
+            end
+            total = sum([removed.bytes]) / 2^20;
+            if opts.dry_run
+                fprintf('Would remove:\n');
+                fprintf('  %s\n', removed.folder);
+                fprintf('%d folder(s), %.1f MB. Run "uvm cache prune" to remove them.\n', numel(removed), total);
+            else
+                uvm.internal.say('Removed %d unused folder(s), freed %.1f MB', numel(removed), total);
+            end
         otherwise
-            error('uvm:badArgs', 'Usage: uvm cache dir|clean');
+            error('uvm:badArgs', 'Usage: uvm cache dir|clean|prune [--dry-run]');
     end
+end
+
+function info = cmdSelf(args, returnOnly)
+    [~, positional] = uvm.internal.parseArgs(args, {}, {});
+    if isempty(positional)
+        positional = {'version'};
+    end
+    root = fileparts(fileparts(mfilename('fullpath')));
+    info = selfInfo(root);
+    switch positional{1}
+        case 'version'
+            if returnOnly
+                return
+            end
+            fprintf('uvm %s\n', describeSelf(info));
+            fprintf('installed in %s\n', info.folder);
+            if ~isempty(info.source)
+                fprintf('source %s\n', info.source);
+            end
+            if ~info.managed
+                fprintf('(a development copy: update it with git, not with uvm self update)\n');
+            end
+        case 'update'
+            requireManaged(info);
+            if numel(positional) > 1
+                ref = positional{2};
+            else
+                ref = newestRelease(info.source);
+            end
+            runInstaller(root, 'Folder', root, 'Source', info.source, 'Ref', ref, 'Startup', false, ...
+                'StartupFile', info.startupFile);
+            after = selfInfo(root);
+            if strcmp(after.commit, info.commit)
+                uvm.internal.say('uvm is up to date (%s)', describeSelf(after));
+            else
+                uvm.internal.say('Updated uvm %s -> %s', describeSelf(info), describeSelf(after));
+            end
+            info = after;
+        case 'uninstall'
+            requireManaged(info);
+            % Remove the hook from the startup.m the installer wrote it to, and no other.
+            runInstaller(root, 'Folder', root, 'Uninstall', true, 'StartupFile', info.startupFile);
+        otherwise
+            error('uvm:badArgs', 'Usage: uvm self version | update [REF] | uninstall');
+    end
+end
+
+function info = selfInfo(root)
+%SELFINFO  Where uvm runs from, which commit, and whether install_uvm manages it.
+    info = struct('version', uvm.internal.toolVersion(), 'folder', root, 'commit', '', ...
+        'tag', '', 'source', '', 'managed', false, 'startupFile', '');
+    [out, status] = uvm.internal.git('-C', root, 'rev-parse', '--short=8', 'HEAD');
+    if status == 0
+        info.commit = strtrim(out);
+        [out, status] = uvm.internal.git('-C', root, 'describe', '--tags', '--exact-match');
+        if status == 0
+            info.tag = strtrim(out);
+        end
+        [out, status] = uvm.internal.git('-C', root, 'remote', 'get-url', 'origin');
+        if status == 0
+            info.source = strtrim(out);
+        end
+    end
+    % install_uvm leaves a marker in .git; older installs are recognized by their location.
+    marker = fullfile(root, '.git', 'uvm-install');
+    info.managed = isfile(marker) || strcmp(root, fullfile(uvm.internal.home(), 'uvm'));
+    if isfile(marker)
+        startup = regexp(fileread(marker), '(?m)^startup: (.+)$', 'tokens', 'once');
+        if ~isempty(startup)
+            info.startupFile = strtrim(startup{1});
+        end
+    end
+end
+
+function text = describeSelf(info)
+    text = info.version;
+    if ~isempty(info.tag)
+        text = sprintf('%s (%s)', text, info.tag);
+    elseif ~isempty(info.commit)
+        text = sprintf('%s (commit %s)', text, info.commit);
+    end
+end
+
+function requireManaged(info)
+    if ~info.managed
+        error('uvm:selfNotInstalled', ['uvm in %s was not installed with install_uvm; it looks like a ' ...
+            'development copy, so uvm will not change it. Update it with git there, or run install_uvm ' ...
+            'for a managed installation.'], info.folder);
+    end
+    if isempty(info.source)
+        error('uvm:selfNotInstalled', 'uvm in %s has no git origin to update from. Run install_uvm again.', info.folder);
+    end
+end
+
+function ref = newestRelease(source)
+%NEWESTRELEASE  Highest version tag of uvm's repository, or main if it has none.
+    ref = 'main';
+    [out, status] = uvm.internal.git('ls-remote', '--tags', '--refs', source);
+    if status ~= 0
+        return
+    end
+    names = regexprep(splitlines(strtrim(out)), '^.*refs/tags/', '');
+    best = [];
+    for i = 1:numel(names)
+        v = uvm.internal.versionParse(names{i});
+        if ~isempty(v) && (isempty(best) || uvm.internal.versionCompare(v, best) > 0)
+            best = v;
+            ref = names{i};
+        end
+    end
+end
+
+function runInstaller(root, varargin)
+%RUNINSTALLER  Run the install_uvm.m that ships with this uvm installation.
+%   It runs from a temporary copy at the top of the path, so another
+%   install_uvm.m on the path cannot shadow it, and the installation may
+%   replace or delete its own files while the installer runs.
+    installer = fullfile(root, 'install_uvm.m');
+    if ~isfile(installer)
+        error('uvm:selfNotInstalled', 'No install_uvm.m in %s. Run install_uvm again.', root);
+    end
+    scratch = tempname;
+    mkdir(scratch);
+    copyfile(installer, scratch);
+    addpath(scratch);
+    cleanup = onCleanup(@() removeScratch(scratch));
+    feval('install_uvm', varargin{:});
+end
+
+function removeScratch(folder)
+    if contains([pathsep path pathsep], [pathsep folder pathsep])
+        rmpath(folder);
+    end
+    clear install_uvm
+    rmdir(folder, 's');
 end
 
 function cmdDoc(args)
@@ -554,6 +933,41 @@ function name = nameFromUrl(url)
     url = regexprep(url, '\.git$', '');
     parts = regexp(url, '[\\/:]', 'split');
     name = matlab.lang.makeValidName(parts{end});
+end
+
+function name = folderPackageName(folder)
+%FOLDERPACKAGENAME  The name a local folder declares in its uvm.json, else its folder name.
+    name = '';
+    file = fullfile(folder, 'uvm.json');
+    if isfile(file)
+        try
+            name = char(uvm.internal.fieldOr(uvm.internal.readJson(file), 'name', ''));
+        catch
+            name = '';
+        end
+    end
+    if ~isvarname(name)
+        name = nameFromUrl(folder);
+    end
+end
+
+function rel = relativePath(target, base)
+%RELATIVEPATH  TARGET relative to BASE with '/' separators, so the project
+%   works wherever it and the folder are checked out side by side.
+    t = strsplit(strrep(target, '\', '/'), '/');
+    b = strsplit(strrep(base, '\', '/'), '/');
+    if ~strcmpi(t{1}, b{1})
+        rel = target;   % another drive
+        return
+    end
+    n = 0;
+    while n < min(numel(t), numel(b)) && strcmp(t{n + 1}, b{n + 1})
+        n = n + 1;
+    end
+    rel = strjoin([repmat({'..'}, 1, numel(b) - n), t(n + 1:end)], '/');
+    if isempty(rel)
+        rel = '.';
+    end
 end
 
 function restoreFile(file, text)

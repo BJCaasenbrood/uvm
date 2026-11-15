@@ -1,8 +1,9 @@
-function setupStartup(file, remove)
+function file = setupStartup(file, remove)
 %SETUPSTARTUP  Add the uvm hook to startup.m, or REMOVE it.
 %   The hook puts uvm itself on the path and activates the project in the
 %   folder MATLAB starts in. FILE defaults to the startup.m on the path, or
-%   one in userpath. Running it again replaces the existing hook.
+%   one in userpath. Running it again replaces the existing hook. Returns
+%   the file it used. A file without a hook is never rewritten by REMOVE.
 
     if isempty(file)
         file = which('startup');
@@ -22,6 +23,9 @@ function setupStartup(file, remove)
     [first, last] = regexp(text, '% >>> uvm >>>.*?% <<< uvm <<<\r?\n?', 'start', 'end', 'once');
     if ~isempty(first)
         text = [text(1:first - 1), text(last + 1:end)];
+    elseif remove
+        uvm.internal.say('No uvm hook in %s; nothing to remove', file);
+        return
     end
 
     if ~remove

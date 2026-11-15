@@ -12,8 +12,8 @@ Download [`install_uvm.m`](install_uvm.m) and run it in MATLAB:
 >> install_uvm
 ```
 
-This installs uvm into `~/.uvm/uvm` and adds it to `startup.m`. Run it again to update, or
-`install_uvm(Uninstall=true)` to remove it. Requires MATLAB R2023a+ and `git`.
+This installs uvm into `~/.uvm/uvm` and adds it to `startup.m`. Later, `uvm self update`
+updates it and `uvm self uninstall` removes it. Requires MATLAB R2023a+ and `git`.
 
 ## Quickstart
 
@@ -27,6 +27,7 @@ This installs uvm into `~/.uvm/uvm` and adds it to `startup.m`. Run it again to 
 - `uvm search [query]`: search your registries, GitHub and the File Exchange
 - `uvm add [name or url]`: install a package and add it to the project
 - `uvm remove [name]`: remove a package
+- `uvm update [name]`: update one package, or all of them
 - `uvm list`: show the installed packages
 - `uvm sync`: install exactly what `uvm.lock` says and put it on the path
 - `uvm doc`: open the full documentation
@@ -57,12 +58,15 @@ __Install a package:__
 ```matlab
 >> uvm add https://github.com/altmany/export_fig.git    % newest version tag
 >> uvm add git@git.company.local:lab/daq_tools.git      % SSH, e.g. a work server
->> uvm add ../my_local_lib                              % a folder on disk
+>> uvm add ../my_local_lib                              % a folder on disk (committed state)
 >> uvm add gramm                                        % by name, from a registry
+>> uvm add export_fig --yes                             % not in a registry: best GitHub match
 ```
 
-A repository without version tags is installed from its default branch. The package name is
-the repository name; pass `--name` to choose another.
+A repository without version tags is installed from its default branch, and one without a
+`uvm.json` gets its code folder guessed (`src/`, `lib/`, ...). The package name is the
+repository name; pass `--name` to choose another. A name no registry knows is looked up on
+GitHub: uvm shows the matches and asks which one you mean, or `--yes` takes the first.
 
 __Install a specific version:__
 
@@ -77,6 +81,12 @@ __Install a specific version:__
 `^3.50` allows compatible updates (below 4.0), `~3.50` only bug fixes (below 3.51). Without a
 version, uvm records `^` the newest version, so `uvm sync --upgrade` stays compatible.
 
+__Develop a package next to a project:__
+
+```matlab
+>> uvm add ../my_lib --editable    % use the folder in place: edits work immediately
+```
+
 __Remove a package:__
 
 ```matlab
@@ -87,9 +97,11 @@ __See what is installed:__
 
 ```matlab
 >> uvm list
-Package              Version          Commit     Source
-export_fig           3.58.0           b9c20a51   https://github.com/altmany/export_fig.git
-matlab2tikz          branch:develop   a9b65a97   https://github.com/matlab2tikz/matlab2tikz.git
+Package              Version                  Commit     Source
+export_fig           3.58.0                   b9c20a51   https://github.com/altmany/export_fig.git
+matlab2tikz          branch develop@a9b65a97  a9b65a97   https://github.com/matlab2tikz/matlab2tikz.git
+>> uvm list --paths           % where they are installed
+>> uvm where export_fig       % the folder of one package
 >> packages = uvm("list");    % as a struct array
 ```
 
@@ -100,14 +112,18 @@ __Set up a cloned project:__
 >> uvm sync --frozen     % the same, but fail if uvm.lock is out of date (for CI)
 ```
 
-__Upgrade:__
+__Update packages:__
 
 ```matlab
->> uvm sync --upgrade    % newest versions allowed by uvm.json
->> uvm lock --upgrade    % only update uvm.lock
+>> uvm outdated             % what has newer versions
+>> uvm update export_fig    % only this package (and what it now needs)
+>> uvm update               % everything
+Updated export_fig 3.58.0 -> 3.59.0
 ```
 
-Without `--upgrade`, packages keep their locked versions, even when newer ones exist.
+Updates stay within the constraints in `uvm.json`; to go past `^3`, use
+`uvm add export_fig@^4`. Otherwise packages keep their locked versions, even when newer ones
+exist.
 
 __Switch between projects:__
 
@@ -144,8 +160,17 @@ network needed. Git-ignored files stay out. Every bundle lists its packages' lic
 __Manage the cache:__
 
 ```matlab
->> uvm cache dir      % where packages are stored (~/.uvm, or UVM_HOME)
->> uvm cache clean    % delete downloads; the next uvm sync fetches them again
+>> uvm cache dir              % where packages are stored (~/.uvm, or UVM_HOME)
+>> uvm cache prune --dry-run  % what no project uses any more
+>> uvm cache prune            % delete it
+>> uvm cache clean            % delete all downloads; the next uvm sync fetches them again
+```
+
+__Update uvm itself:__
+
+```matlab
+>> uvm self update     % newest release; or uvm self update main
+>> uvm self version
 ```
 
 __Use uvm from code:__ every command also works with function syntax, so you can pass
@@ -201,8 +226,9 @@ A registry lets you add packages by name. It is a git repository with an `index.
 ```
 
 `paths`, `branch` and `dependencies` make libraries without a `uvm.json` work. A project can
-also list registries in its `uvm.json`, so colleagues need no setup. See
-[`examples/registry/index.json`](examples/registry/index.json) for 18 popular libraries.
+also list registries in its `uvm.json`, so colleagues need no setup.
+[uvm-registry](https://github.com/BJCaasenbrood/uvm-registry) lists 18 popular libraries:
+`uvm registry add example https://github.com/BJCaasenbrood/uvm-registry.git`.
 
 ## CI
 

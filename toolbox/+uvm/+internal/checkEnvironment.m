@@ -8,7 +8,7 @@ function checkEnvironment(project, lock)
     toolboxes = [{project.manifest.toolboxes}, {lock.packages.toolboxes}];
     folders = {uvm.internal.packagePaths(project.root, project.manifest.paths, project.manifest.name)};
     for p = lock.packages(:)'
-        folders{end + 1} = uvm.internal.packagePaths(uvm.internal.packageDir(p), p.paths, p.name); %#ok<AGROW>
+        folders{end + 1} = uvm.internal.packagePaths(uvm.internal.packageDir(p, project.root), p.paths, p.name); %#ok<AGROW>
     end
 
     release = version('-release');

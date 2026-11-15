@@ -1,13 +1,21 @@
-function lock = resolve(project, previous, upgrade)
+function lock = resolve(project, previous, upgrade, unlock)
 %RESOLVE  Pick one commit for every package the project needs, transitively.
 %   Version-constrained dependencies get the newest tag that satisfies every
 %   package asking for them. Packages already in the PREVIOUS lock keep their
 %   locked commit while it still satisfies the requirements, unless UPGRADE
-%   is set; remotes are only contacted when that is not enough.
+%   is set; remotes are only contacted when that is not enough. UNLOCK lists
+%   packages that may move even without UPGRADE (for "uvm update NAME").
+%
+%   A {"path": FOLDER} dependency in the project's own uvm.json uses that
+%   folder in place, overriding other requirements for the same name.
 %
 %   Resolution repeats until the selection stops changing, because picking a
 %   different version of a package can change what it requires.
 
+    if nargin < 4
+        unlock = {};
+    end
+    ctx.root = project.root;
     ctx.fetched = containers.Map();
     ctx.index = containers.Map();      % registry index, filled on first use
     ctx.registries = [project.manifest.registries; uvm.internal.config().registries];
@@ -15,7 +23,9 @@ function lock = resolve(project, previous, upgrade)
     ctx.prefs = containers.Map();
     if ~upgrade && ~isempty(previous)
         for p = previous.packages(:)'
-            ctx.prefs(p.name) = p;
+            if ~any(strcmp(p.name, unlock))
+                ctx.prefs(p.name) = p;
+            end
         end
     end
 
@@ -49,6 +59,14 @@ function lock = resolve(project, previous, upgrade)
     end
     if ~converged
         error('uvm:resolveFailed', 'Dependency resolution did not settle; check for conflicting requirements.');
+    end
+    % Only now are all requirements known, including those of packages found late.
+    final = collect(rootReqs, selected);
+    for name = selected.keys
+        pkg = selected(name{1});
+        if strcmp(pkg.kind, 'path')
+            checkPathVersion(name{1}, pkg.version, final(name{1}));
+        end
     end
 
     names = selected.keys;
@@ -84,6 +102,20 @@ end
 
 function pkg = choose(name, reqs, ctx)
 %CHOOSE  Select a commit of NAME that satisfies all of REQS.
+    isPath = strcmp({reqs.kind}, 'path');
+    if any(isPath)
+        local = reqs(isPath);
+        if numel(unique({local.url})) > 1
+            error('uvm:sourceConflict', 'Package "%s" is required from different folders:\n%s', ...
+                name, describe(reqs));
+        end
+        if ~isfolder(local(1).url)
+            error('uvm:missingPath', 'Folder %s of package "%s" does not exist.', local(1).url, name);
+        end
+        % The lock keeps the path as written, so it works for everyone with the same layout.
+        pkg = makePackage(name, '', local(1).ref, 'path', '', '');
+        return
+    end
     urls = unique({reqs.url});
     if numel(urls) > 1
         error('uvm:sourceConflict', 'Package "%s" is required from different sources:\n%s', ...
@@ -195,15 +227,28 @@ function pkg = loadPackage(pkg, reqs, ctx)
 %   For a package without uvm.json, or whose uvm.json leaves out "paths" or
 %   "dependencies", those come from its requirement or registry entry; the
 %   default is the package root and no dependencies.
-    mirrorDir = uvm.internal.mirror(pkg.source, ctx.fetched, false);
-    [text, status] = uvm.internal.git('--git-dir', mirrorDir, 'show', [pkg.commit ':uvm.json']);
+    mirrorDir = '';
+    folder = '';
+    if strcmp(pkg.kind, 'path')
+        folder = uvm.internal.packageDir(pkg, ctx.root);
+        file = fullfile(folder, 'uvm.json');
+        status = 1;
+        if isfile(file)
+            text = fileread(file);
+            status = 0;
+        end
+        where = folder;
+    else
+        mirrorDir = uvm.internal.mirror(pkg.source, ctx.fetched, false);
+        [text, status] = uvm.internal.git('--git-dir', mirrorDir, 'show', [pkg.commit ':uvm.json']);
+        where = pkg.commit(1:min(8, end));
+    end
     raw = struct();
     if status == 0
         try
             raw = jsondecode(text);
         catch err
-            error('uvm:badManifest', 'uvm.json of "%s" at %s is invalid: %s', ...
-                pkg.name, pkg.commit(1:8), err.message);
+            error('uvm:badManifest', 'uvm.json of "%s" at %s is invalid: %s', pkg.name, where, err.message);
         end
     end
     m = uvm.internal.normalizeManifest(raw);
@@ -212,8 +257,12 @@ function pkg = loadPackage(pkg, reqs, ctx)
     end
     pkg.paths = m.paths;
     given = reqs(~cellfun(@isempty, {reqs.paths}));
-    if ~isfield(raw, 'paths') && ~isempty(given)
-        pkg.paths = given(1).paths;
+    if ~isfield(raw, 'paths')
+        if ~isempty(given)
+            pkg.paths = given(1).paths;
+        else
+            pkg.paths = guessPaths(pkg, mirrorDir, folder);
+        end
     end
     pkg.toolboxes = m.toolboxes;
     pkg.matlab = m.matlab;
@@ -251,9 +300,20 @@ function req = normalizeDep(name, spec, from, ctx, baseDir)
         req = makeReq(name, entry.url, 'branch', '', entry.branch, from, entry.paths, entry.dependencies);
         return
     end
+    if isstruct(spec) && isfield(spec, 'path') && ~isfield(spec, 'git')
+        if isempty(baseDir)
+            error('uvm:badManifest', ['Dependency "%s" of %s is a local folder; folders are only allowed ' ...
+                'in a project''s own uvm.json, not in packages.'], name, from);
+        end
+        folder = char(spec.path);
+        paths = uvm.internal.toCellstr(uvm.internal.fieldOr(spec, 'paths', {}));
+        deps = dependencyObject(uvm.internal.fieldOr(spec, 'dependencies', struct()), name, from);
+        req = makeReq(name, uvm.internal.absoluteSource(folder, baseDir), 'path', '', folder, from, paths, deps);
+        return
+    end
     if ~isstruct(spec) || ~isfield(spec, 'git')
-        error('uvm:badManifest', ...
-            'Dependency "%s" of %s must be a version string or an object with a "git" field.', name, from);
+        error('uvm:badManifest', ['Dependency "%s" of %s must be a version string, an object with a ' ...
+            '"git" field, or an object with a "path" field.'], name, from);
     end
     url = char(spec.git);
     if ~isempty(baseDir)
@@ -345,6 +405,64 @@ function deps = dependencyObject(deps, name, where)
     if ~isstruct(deps) || ~isscalar(deps)
         error('uvm:badManifest', '"dependencies" of "%s" in %s must be an object.', name, where);
     end
+end
+
+function checkPathVersion(name, version, reqs)
+%CHECKPATHVERSION  Warn when a local folder overrides a version others asked for.
+    ranges = {reqs(strcmp({reqs.kind}, 'semver')).constraint};
+    ranges = ranges(~ismember(ranges, {'', '*'}));
+    if isempty(ranges)
+        return
+    end
+    v = uvm.internal.versionParse(version);
+    if isempty(v) || ~all(cellfun(@(c) uvm.internal.versionSatisfies(v, c), ranges))
+        warning('uvm:pathVersion', ['The local folder used for "%s" has version "%s", which does not ' ...
+            'satisfy %s; using it anyway.'], name, version, strjoin(ranges, ' and '));
+    end
+end
+
+function paths = guessPaths(pkg, mirrorDir, folder)
+%GUESSPATHS  Where the code of a package without "paths" probably lives.
+%   The package root if it holds MATLAB code, otherwise the first of a few
+%   conventional folders that does; registry entries or a uvm.json can
+%   always say otherwise.
+    paths = {'.'};
+    if hasCode(entries(pkg, mirrorDir, folder, ''))
+        return
+    end
+    root = entries(pkg, mirrorDir, folder, '');
+    for candidate = {'src', 'lib', 'code', 'matlab', 'toolbox', 'bin'}
+        if any(strcmp(root, candidate{1})) && hasCode(entries(pkg, mirrorDir, folder, candidate{1}))
+            paths = candidate;
+            uvm.internal.say('Using %s/ of %s (it has no uvm.json; set "paths" to choose)', ...
+                candidate{1}, pkg.name);
+            return
+        end
+    end
+end
+
+function names = entries(pkg, mirrorDir, folder, sub)
+%ENTRIES  Names in folder SUB of the package ('' for its root).
+    if ~isempty(folder)
+        listing = dir(fullfile(folder, sub));
+        names = setdiff({listing.name}, {'.', '..'});
+        return
+    end
+    args = {'--git-dir', mirrorDir, 'ls-tree', '--name-only', pkg.commit};
+    if ~isempty(sub)
+        args{end + 1} = [sub '/'];
+    end
+    [out, status] = uvm.internal.git(args{:});
+    names = {};
+    if status == 0
+        names = splitlines(strtrim(out))';
+        names = regexprep(names(~cellfun(@isempty, names)), '^.*/', '');
+    end
+end
+
+function tf = hasCode(names)
+    [~, ~, ext] = cellfun(@fileparts, names, 'UniformOutput', false);
+    tf = any(ismember(ext, {'.m', '.mlx', '.p'}) | startsWith(ext, '.mex') | startsWith(names, {'@', '+'}));
 end
 
 function req = makeReq(name, url, kind, constraint, ref, from, paths, deps)

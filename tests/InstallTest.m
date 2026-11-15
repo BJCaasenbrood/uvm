@@ -28,6 +28,12 @@ classdef InstallTest < matlab.unittest.TestCase
             % A source repository whose main branch can move on during a test.
             tc.Source = fullfile(tc.Work, 'source');
             git('clone', '--quiet', '--branch', 'main', repoRoot, tc.Source);
+            % Test the code as it is now, including changes that are not committed yet.
+            copyfile(fullfile(repoRoot, 'toolbox'), fullfile(tc.Source, 'toolbox'), 'f');
+            copyfile(fullfile(repoRoot, 'install_uvm.m'), tc.Source, 'f');
+            git('-C', tc.Source, 'add', '-A');
+            git('-C', tc.Source, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...
+                'commit', '--quiet', '--allow-empty', '-m', 'working tree');
             tc.OldCommit = strtrim(git('-C', tc.Source, 'rev-parse', 'HEAD'));
             git('-C', tc.Source, 'tag', 'v0.0.1');
 
@@ -58,6 +64,41 @@ classdef InstallTest < matlab.unittest.TestCase
             tc.verifyFalse(isfolder(tc.Folder));
             tc.verifyFalse(contains(fileread(tc.StartupFile), 'uvm'));
             tc.verifyFalse(contains(path, fullfile(tc.Folder, 'toolbox')));
+        end
+
+        function selfUpdateAndUninstall(tc)
+            evalc('install_uvm(Folder=tc.Folder, Source=tc.Source, StartupFile=tc.StartupFile)');
+            info = uvm('self', 'version');
+            tc.verifyTrue(info.managed);
+            tc.verifyEqual(info.folder, tc.Folder);
+            tc.verifyEqual(info.commit, tc.OldCommit(1:8));
+            tc.verifyEqual(info.tag, 'v0.0.1');
+
+            git('-C', tc.Source, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...
+                'commit', '--quiet', '--allow-empty', '-m', 'upstream change');
+            newCommit = strtrim(git('-C', tc.Source, 'rev-parse', 'HEAD'));
+            evalc('uvm(''self'', ''update'', ''main'')');
+            info = uvm('self', 'version');
+            tc.verifyEqual(info.commit, newCommit(1:8));
+            tc.verifyEmpty(info.tag);
+
+            % Without a ref, the newest release wins over newer commits on main.
+            evalc('uvm self update');
+            info = uvm('self', 'version');
+            tc.verifyEqual(info.commit, tc.OldCommit(1:8));
+
+            evalc('uvm self uninstall');
+            tc.verifyFalse(isfolder(tc.Folder));
+            tc.verifyFalse(contains(fileread(tc.StartupFile), 'uvm'));
+        end
+
+        function selfRefusesDevelopmentCopy(tc)
+            repoToolbox = fullfile(fileparts(mfilename('fullpath')), '..', 'toolbox');
+            addpath(repoToolbox);
+            info = uvm('self', 'version');
+            tc.verifyFalse(info.managed);
+            tc.verifyError(@() uvm('self', 'update'), 'uvm:selfNotInstalled');
+            tc.verifyError(@() uvm('self', 'uninstall'), 'uvm:selfNotInstalled');
         end
 
         function withoutStartupHook(tc)

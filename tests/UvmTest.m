@@ -82,7 +82,16 @@ classdef UvmTest < matlab.unittest.TestCase
             writeFile(fullfile(reg, 'index.json'), jsonencode(index));
             commitAll(reg);
 
-            tc.Repos = struct('a', a, 'b', b, 'c', c, 'clash', clash, 'nested', nested, 'registry', reg);
+            % Tagged, no uvm.json, code in src/: uvm has to guess where the code is.
+            srcrepo = tc.newRepo('srcrepo');
+            mkdir(fullfile(srcrepo, 'src'));
+            writeFile(fullfile(srcrepo, 'README.md'), 'Code is in src.');
+            writeFile(fullfile(srcrepo, 'src', 'src_fn.m'), sprintf('function s = src_fn()\ns = ''src'';\nend\n'));
+            commitAll(srcrepo);
+            gitIn(srcrepo, 'tag', 'v1.0.0');
+
+            tc.Repos = struct('a', a, 'b', b, 'c', c, 'clash', clash, 'nested', nested, ...
+                'srcrepo', srcrepo, 'registry', reg);
         end
     end
 
@@ -460,6 +469,173 @@ classdef UvmTest < matlab.unittest.TestCase
             tc.verifyTrue(any(contains(entries, 'THIRD_PARTY_LICENSES.md')));
         end
 
+        function updateOnePackageOrAll(tc)
+            a = tc.copyRepo(tc.Repos.a, 'moving_a');
+            c = tc.copyRepo(tc.Repos.c, 'moving_c');
+            uvm('add', a, '--version', '^1.0', '--name', 'moving_a', '--quiet');
+            uvm('add', c, '--name', 'moving_c', '--quiet');
+            before = uvm('list');
+
+            % Both upstreams move on.
+            writeFile(fullfile(a, 'lib_a_version.m'), sprintf('function v = lib_a_version()\nv = ''1.2.0'';\nend\n'));
+            commitAll(a);
+            gitIn(a, 'tag', 'v1.2.0');
+            writeFile(fullfile(c, 'src', 'lib_c_hello.m'), sprintf('function s = lib_c_hello()\ns = ''c2'';\nend\n'));
+            commitAll(c);
+
+            changes = uvm('update', 'moving_a', '--quiet');
+            moved = changes(strcmp({changes.change}, 'updated'));
+            tc.verifyEqual({moved.name}, {'moving_a'});
+            tc.verifyEqual({moved.from, moved.to}, {'1.1.0', '1.2.0'});
+            after = uvm('list');
+            tc.verifyEqual(after(strcmp({after.name}, 'moving_c')).commit, before(strcmp({before.name}, 'moving_c')).commit);
+            tc.verifyEqual(lib_a_version(), '1.2.0');
+
+            uvm update --quiet
+            tc.verifyEqual(lib_c_hello(), 'c2');
+            changes = uvm('update', 'moving_a', '--quiet');
+            tc.verifyTrue(all(strcmp({changes.change}, 'unchanged')));
+            tc.verifyError(@() uvm('update', 'nope', '--quiet'), 'uvm:notADependency');
+        end
+
+        function outdatedShowsWantedAndLatest(tc)
+            a = tc.copyRepo(tc.Repos.a, 'moving_a');
+            uvm('add', a, '--version', '~1.0', '--name', 'moving_a', '--quiet');
+            uvm add lib_a --quiet
+            rows = uvm('outdated');
+            % ~1.0 keeps moving_a at 1.0.x although 2.0.0 exists; lib_a is current.
+            tc.verifyEqual({rows.name}, {'moving_a'});
+            tc.verifyEqual({rows.current, rows.wanted, rows.latest}, {'1.0.0', '1.0.0', '2.0.0'});
+
+            writeFile(fullfile(a, 'lib_a_version.m'), sprintf('function v = lib_a_version()\nv = ''1.0.1'';\nend\n'));
+            commitAll(a);
+            gitIn(a, 'tag', 'v1.0.1');
+            rows = uvm('outdated');
+            tc.verifyEqual({rows.current, rows.wanted, rows.latest}, {'1.0.0', '1.0.1', '2.0.0'});
+            packages = uvm('list');
+            tc.verifyEqual(packages(strcmp({packages.name}, 'moving_a')).version, '1.0.0');
+        end
+
+        function whereAndListPaths(tc)
+            uvm add lib_a --quiet
+            folder = uvm('where', 'lib_a');
+            packages = uvm('list');
+            tc.verifyEqual(folder, fullfile(getenv('UVM_HOME'), 'pkgs', 'lib_a', packages.commit(1:12)));
+            tc.verifyTrue(isfile(fullfile(folder, 'lib_a_version.m')));
+            tc.verifyEqual(packages.path, folder);
+            tc.verifyError(@() uvm('where', 'nope'), 'uvm:notADependency');
+        end
+
+        function editableFolder(tc)
+            lib = fullfile(fileparts(tc.Project), 'mylib');
+            mkdir(lib);
+            writeFile(fullfile(lib, 'uvm.json'), '{"name": "mylib", "version": "0.3.0", "dependencies": {"lib_a": "^1.0"}}');
+            writeFile(fullfile(lib, 'mylib_fn.m'), sprintf('function s = mylib_fn()\ns = ''v1'';\nend\n'));
+
+            uvm add ../mylib --editable --quiet
+            m = jsondecode(fileread('uvm.json'));
+            tc.verifyEqual(m.dependencies.mylib, struct('path', '../mylib'));
+            tc.verifyEqual(mylib_fn(), 'v1');
+            tc.verifyEqual(lib_a_version(), '1.1.0');   % its own dependencies are resolved too
+            tc.verifyEqual(uvm('where', 'mylib'), lib);  % used in place, not copied
+
+            % Edits show up without syncing.
+            writeFile(fullfile(lib, 'mylib_fn.m'), sprintf('function s = mylib_fn()\ns = ''v2'';\nend\n'));
+            clear mylib_fn   % file timestamps can be equal within one second
+            tc.verifyEqual(mylib_fn(), 'v2');
+
+            packages = uvm('list');
+            local = packages(strcmp({packages.name}, 'mylib'));
+            tc.verifyEqual({local.kind, local.source, local.version}, {'path', '../mylib', '0.3.0'});
+            tc.verifyError(@() uvm('add', 'nowhere', '--editable', '--quiet'), 'uvm:badArgs');
+        end
+
+        function editableFolderOverridesDependency(tc)
+            uvm add lib_b --quiet                % lib_b needs lib_a ^1.1
+            % The fixture's working tree of lib_a is at 2.0.0 and has no uvm.json version.
+            tc.verifyWarning(@() uvm('add', tc.Repos.a, '--editable', '--name', 'lib_a', '--quiet'), 'uvm:pathVersion');
+            tc.verifyEqual(lib_a_version(), '2.0.0');
+            packages = uvm('list');
+            tc.verifyEqual(packages(strcmp({packages.name}, 'lib_a')).kind, 'path');
+        end
+
+        function pathDependencyOnlyInProjects(tc)
+            lib = fullfile(fileparts(tc.Project), 'badlib');
+            mkdir(lib);
+            writeFile(fullfile(lib, 'uvm.json'), '{"name": "badlib", "dependencies": {"x": {"path": "../x"}}}');
+            tc.verifyError(@() uvm('add', lib, '--editable', '--quiet'), 'uvm:badManifest');
+        end
+
+        function guessesCodeFolder(tc)
+            uvm('add', tc.Repos.srcrepo, '--quiet');
+            tc.verifyEqual(src_fn(), 'src');
+            packages = uvm('list');
+            tc.verifyEqual(packages.paths, {'src'});
+        end
+
+        function cachePrune(tc)
+            uvm add lib_a --quiet                     % 2.0.0
+            old = uvm('where', 'lib_a');
+            other = fullfile(fileparts(tc.Project), 'other');
+            mkdir(other);
+            cd(other);
+            uvm init --quiet
+            uvm add clash --quiet
+            clashFolder = uvm('where', 'clash');
+            cd(tc.Project);
+
+            uvm add lib_a@~1.0 --quiet                % 1.0.0; 2.0.0 is now unused
+            current = uvm('where', 'lib_a');
+            preview = uvm('cache', 'prune', '--dry-run');
+            tc.verifyEqual({preview.folder}, {old});
+            tc.verifyTrue(isfolder(old));
+
+            rmdir(other, 's');                        % a project that is gone frees its packages
+            removed = uvm('cache', 'prune', '--quiet');
+            tc.verifyTrue(all(ismember({old, clashFolder}, {removed.folder})));
+            tc.verifyFalse(isfolder(old));
+            tc.verifyFalse(isfolder(clashFolder));
+            tc.verifyTrue(isfolder(current));
+            tc.verifyTrue(isfolder(uvm.internal.mirrorDir(tc.Repos.a)));
+            tc.verifyTrue(isfolder(uvm.internal.mirrorDir(tc.Repos.registry)));
+            tc.verifyFalse(isfolder(uvm.internal.mirrorDir(tc.Repos.clash)));
+            tc.verifyEmpty(uvm('cache', 'prune', '--quiet'));
+        end
+
+        function tabCompletion(tc)
+            file = fullfile(fileparts(which('uvm')), 'functionSignatures.json');
+            messages = evalc('validateFunctionSignaturesJSON(file)');
+            tc.verifyTrue(contains(messages, 'without producing any messages'), messages);
+            uvm add lib_a --quiet
+            tc.verifyEqual(uvm.internal.complete('locked'), {'lib_a'});
+            tc.verifyTrue(all(ismember({'lib_a', 'lib_b', 'nested'}, uvm.internal.complete('available'))));
+            tc.verifyEqual(uvm.internal.complete('registries'), {'test'});
+            tc.verifyTrue(ismember('getting_started', uvm.internal.complete('docs')));
+            tc.verifyEmpty(uvm.internal.complete('nonsense'));
+        end
+
+        function addFallsBackToGithub(tc)
+            % Not in the test registry: batch mode lists GitHub matches instead of prompting.
+            lastwarn('');
+            try
+                uvm('add', 'export_fig', '--quiet');
+                tc.verifyFail('Expected an error.');
+            catch err
+                [~, id] = lastwarn;
+                tc.assumeNotEqual(id, 'uvm:searchFailed', 'GitHub is not reachable or rate-limited.');
+                tc.verifyEqual(err.identifier, 'uvm:unknownPackage');
+                tc.verifyTrue(contains(err.message, 'altmany/export_fig'), err.message);
+            end
+            m = jsondecode(fileread('uvm.json'));
+            tc.verifyFalse(isfield(m.dependencies, 'export_fig'));
+
+            uvm add export_fig --yes --quiet
+            m = jsondecode(fileread('uvm.json'));
+            tc.verifyTrue(contains(m.dependencies.export_fig.git, 'altmany/export_fig'));
+            tc.verifyTrue(startsWith(m.dependencies.export_fig.version, '^'));
+            tc.verifyEqual(exist('export_fig', 'file'), 2);
+        end
+
         function unknownPackage(tc)
             tc.verifyError(@() uvm('add', 'nope', '--quiet'), 'uvm:unknownPackage');
         end
@@ -521,6 +697,12 @@ classdef UvmTest < matlab.unittest.TestCase
     end
 
     methods (Access = private)
+        function copy = copyRepo(tc, repo, name)
+            % A per-test copy of a fixture repository that the test may change.
+            copy = fullfile(fileparts(tc.Project), name);
+            copyfile(repo, copy);
+        end
+
         function repo = newRepo(tc, name)
             repo = fullfile(tc.Fixtures, name);
             mkdir(repo);

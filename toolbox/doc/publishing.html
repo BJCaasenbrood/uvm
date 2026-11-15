@@ -40,6 +40,14 @@ packages.</li>
       envelope.m
   tests/</code></pre>
 
+<h2>Developing a package next to a project</h2>
+<p>While you work on a package and a project that uses it, add the package's folder as
+editable, so every change is used immediately, without committing or syncing:</p>
+<pre><code>&gt;&gt; cd my_analysis
+&gt;&gt; uvm add ../signal_utils --editable</code></pre>
+<p>When the package is ready, tag a release and switch the project back:
+<code>uvm add signal_utils</code>.</p>
+
 <h2>3. Release a version</h2>
 <pre><code>git tag v1.3.0
 git push origin v1.3.0</code></pre>

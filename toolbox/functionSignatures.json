@@ -1,0 +1,68 @@
+{
+  "_schemaVersion": "1.0.0",
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'init','add','remove','update','outdated','where','search','lock','sync','list','run','test','build','activate','deactivate','project','registry','cache','self','setup','doc','version','help'}"], "purpose": "uvm command"},
+      {"name": "arguments", "kind": "ordered", "type": ["char"], "repeating": true}
+    ]
+  },
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'add'}"]},
+      {"name": "package", "kind": "required", "type": ["char", "choices=uvm.internal.complete('available')"], "purpose": "registry name, git URL or folder"},
+      {"name": "options", "kind": "ordered", "type": ["char", "choices={'--tag','--branch','--rev','--version','--name','--editable','--yes','--quiet'}"], "repeating": true}
+    ]
+  },
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'remove','update','where'}"]},
+      {"name": "package", "kind": "ordered", "type": ["char", "choices=uvm.internal.complete('locked')"], "purpose": "package of this project"},
+      {"name": "options", "kind": "ordered", "type": ["char", "choices={'--quiet'}"], "repeating": true}
+    ]
+  },
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'sync'}"]},
+      {"name": "options", "kind": "ordered", "type": ["char", "choices={'--upgrade','--frozen','--quiet'}"], "repeating": true}
+    ]
+  },
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'build'}"]},
+      {"name": "options", "kind": "ordered", "type": ["char", "choices={'--toolbox','--no-deps','--frozen','--output','--quiet'}"], "repeating": true}
+    ]
+  },
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'search'}"]},
+      {"name": "query", "kind": "required", "type": ["char"]},
+      {"name": "options", "kind": "ordered", "type": ["char", "choices={'--registry','--github','--fex','--limit','--quiet'}"], "repeating": true}
+    ]
+  },
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'registry'}"]},
+      {"name": "action", "kind": "required", "type": ["char", "choices={'add','remove','list'}"]},
+      {"name": "name", "kind": "ordered", "type": ["char", "choices=uvm.internal.complete('registries')"]}
+    ]
+  },
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'cache'}"]},
+      {"name": "action", "kind": "required", "type": ["char", "choices={'dir','clean','prune'}"]},
+      {"name": "options", "kind": "ordered", "type": ["char", "choices={'--dry-run','--quiet'}"], "repeating": true}
+    ]
+  },
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'self'}"]},
+      {"name": "action", "kind": "required", "type": ["char", "choices={'update','version','uninstall'}"]}
+    ]
+  },
+  "uvm": {
+    "inputs": [
+      {"name": "command", "kind": "required", "type": ["char", "choices={'doc'}"]},
+      {"name": "page", "kind": "ordered", "type": ["char", "choices=uvm.internal.complete('docs')"]}
+    ]
+  }
+}

@@ -83,17 +83,32 @@ function install_uvm(options)
     end
     addpath(toolbox);
     rehash path
+    marker = fullfile(folder, '.git', 'uvm-install');
+    startupFile = previousStartupFile(marker);
     if options.Startup
         setupArgs = {'setup'};
         if ~isempty(options.StartupFile)
             setupArgs = [setupArgs, {'--file', options.StartupFile}];
         end
-        uvm(setupArgs{:});
+        startupFile = uvm(setupArgs{:});
     end
+    % Marks this copy as managed by install_uvm, so "uvm self update" may change it, and
+    % records which startup.m holds the hook. It lives in .git, outside the tracked files.
+    fid = fopen(marker, 'w');
+    fprintf(fid, 'Installed by install_uvm on %s\nsource: %s\nref: %s\n', ...
+        char(datetime('now', 'Format', 'yyyy-MM-dd HH:mm')), source, options.Ref);
+    if ~isempty(startupFile)
+        fprintf(fid, 'startup: %s\n', startupFile);
+    end
+    fclose(fid);
     fprintf('Installed uvm %s. Run "uvm doc getting_started" to begin.\n', uvm('version'));
 end
 
 function uninstall(folder, toolbox, startupFile)
+    if isempty(startupFile)
+        % The startup.m this installation hooked; without a record uvm setup finds it.
+        startupFile = previousStartupFile(fullfile(folder, '.git', 'uvm-install'));
+    end
     if exist('uvm', 'file') == 2
         uvm('deactivate', '--quiet');
         setupArgs = {'setup', '--remove'};
@@ -114,6 +129,17 @@ function uninstall(folder, toolbox, startupFile)
         fprintf('Removed %s\n', folder);
     end
     fprintf('uvm is uninstalled. Your projects and the package cache in %s are untouched.\n', uvmHome());
+end
+
+function file = previousStartupFile(marker)
+%PREVIOUSSTARTUPFILE  The startup.m an earlier install hooked, as recorded in its marker.
+    file = '';
+    if isfile(marker)
+        found = regexp(fileread(marker), '(?m)^startup: (.+)$', 'tokens', 'once');
+        if ~isempty(found)
+            file = strtrim(found{1});
+        end
+    end
 end
 
 function folder = uvmHome()

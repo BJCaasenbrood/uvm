@@ -41,6 +41,9 @@
 <tr><td><code>uvm:noTests</code></td>
     <td><code>uvm test</code> found no tests.</td>
     <td>Put tests in <code>tests/</code>, or pass the folder: <code>uvm test FOLDER</code>.</td></tr>
+<tr><td><code>uvm:pathVersion</code></td>
+    <td>An editable folder replaces a package another package needs at a version the folder does not have.</td>
+    <td>Usually fine while developing; bump the <code>version</code> in the folder's <code>uvm.json</code> to silence it.</td></tr>
 <tr><td><code>uvm:uncheckedConstraint</code></td>
     <td>A package pinned to a branch or commit is also required with a version range, which cannot be checked.</td>
     <td>Pin a version tag instead.</td></tr>
@@ -64,6 +67,15 @@
 <tr><td><code>uvm:unknownPackage</code></td>
     <td>A name is not in any registry.</td>
     <td>Check <code>uvm registry list</code>, or add it by URL.</td></tr>
+<tr><td><code>uvm:missingPath</code></td>
+    <td>The folder of an editable package does not exist (e.g. it is not checked out next to the project).</td>
+    <td>Check it out where <code>uvm.json</code> expects it, or <code>uvm remove</code> it.</td></tr>
+<tr><td><code>uvm:selfNotInstalled</code></td>
+    <td><code>uvm self</code> was used on a uvm that <code>install_uvm</code> did not install, such as a development clone.</td>
+    <td>Update that clone with git, or install with <code>install_uvm</code>.</td></tr>
+<tr><td><code>uvm:cancelled</code></td>
+    <td>You cancelled the choice of a GitHub repository in <code>uvm add</code>.</td>
+    <td>Nothing was changed.</td></tr>
 <tr><td><code>uvm:noLock</code></td>
     <td><code>--frozen</code> was used, but there is no <code>uvm.lock</code>.</td>
     <td>Run <code>uvm lock</code> and commit <code>uvm.lock</code>.</td></tr>

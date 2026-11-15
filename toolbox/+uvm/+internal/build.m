@@ -29,13 +29,18 @@ function artifact = build(project, lock, format, outputDir, includeDeps)
     licenses = cell(numel(packages), 1);
     for i = 1:numel(packages)
         p = packages(i);
-        source = uvm.internal.packageDir(p);
+        source = uvm.internal.packageDir(p, project.root);
         if ~isfolder(source)
             error('uvm:notInstalled', 'Package "%s" is not installed. Run "uvm sync" first.', p.name);
         end
         dest = fullfile(bundle, 'uvm_packages', p.name);
         mkdir(dest);
-        copyfile(source, dest);
+        if strcmp(p.kind, 'path')
+            % A working folder: take its files the way a project's are taken, without .git.
+            copyProjectFiles(source, dest, '');
+        else
+            copyfile(source, dest);
+        end
         folders = [folders, uvm.internal.packagePaths(dest, p.paths, p.name)]; %#ok<AGROW>
         licenses{i} = detectLicense(dest);
     end
