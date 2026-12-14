@@ -636,6 +636,22 @@ classdef UvmTest < matlab.unittest.TestCase
             tc.verifyEqual(exist('export_fig', 'file'), 2);
         end
 
+        function outputShowsChangesAndAlignedTables(tc)
+            out = evalc('uvm add lib_b');
+            for expected = {'Resolved 2 packages in', ' + lib_a 1.1.0', ' + lib_b 0.2.0', 'Activated'}
+                tc.verifyTrue(contains(out, expected{1}), out);
+            end
+            tc.verifyFalse(contains(out, '<a href'), 'matlab -batch output must stay plain');
+
+            out = evalc('uvm add lib_a@^1.1');
+            tc.verifyFalse(contains(out, ' + '), out);   % nothing changed, so no change lines
+
+            lines = splitlines(strtrim(evalc('uvm list')));
+            header = strfind(lines{1}, 'Version');
+            tc.verifyEqual(strfind(lines{2}, '1.1.0'), header, 'columns line up');
+            tc.verifyEqual(uvm.internal.style('link', 'text', 'disp(1)'), 'text');
+        end
+
         function unknownPackage(tc)
             tc.verifyError(@() uvm('add', 'nope', '--quiet'), 'uvm:unknownPackage');
         end

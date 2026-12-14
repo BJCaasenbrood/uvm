@@ -6,14 +6,14 @@ function activate(root)
     uvm.internal.deactivate(false);
     pathsFile = fullfile(root, '.uvm', 'paths.txt');
     if ~isfile(pathsFile)
-        warning('uvm:notSynced', 'Project %s is not synced yet. Run "uvm sync".', root);
+        warning('uvm:notSynced', 'Project %s is not synced yet. Run "%s".', root, uvm.internal.style('command', 'uvm sync'));
         return
     end
     entries = splitlines(strtrim(fileread(pathsFile)))';
     entries = entries(~cellfun(@isempty, entries));
     present = cellfun(@isfolder, entries);
     if ~all(present)
-        warning('uvm:notSynced', 'Some packages of %s are not installed. Run "uvm sync".', root);
+        warning('uvm:notSynced', 'Some packages of %s are not installed. Run "%s".', root, uvm.internal.style('command', 'uvm sync'));
     end
     entries = entries(present);
     if ~isempty(entries)
@@ -25,7 +25,7 @@ function activate(root)
     for f = {'uvm.json', 'uvm.lock'}
         info = dir(fullfile(root, f{1}));
         if ~isempty(info) && info.datenum > synced.datenum
-            warning('uvm:stale', '%s changed since the last sync. Run "uvm sync".', f{1});
+            warning('uvm:stale', '%s changed since the last sync. Run "%s".', f{1}, uvm.internal.style('command', 'uvm sync'));
             break
         end
     end

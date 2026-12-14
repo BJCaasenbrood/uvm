@@ -9,11 +9,12 @@ function lock = lockProject(project, upgrade, force, frozen)
         strcmp(jsonencode(previous.requires), jsonencode(project.manifest.dependencies));
     if frozen
         if isempty(previous)
-            error('uvm:noLock', 'No uvm.lock in %s. Run "uvm lock" and commit uvm.lock.', project.root);
+            error('uvm:noLock', 'No uvm.lock in %s. Run "%s" and commit uvm.lock.', project.root, ...
+                uvm.internal.style('command', 'uvm lock'));
         end
         if ~upToDate
             error('uvm:lockOutdated', ['uvm.lock does not match the dependencies in uvm.json. ' ...
-                'Run "uvm lock" and commit uvm.lock.']);
+                'Run "%s" and commit uvm.lock.'], uvm.internal.style('command', 'uvm lock'));
         end
         lock = previous;
         return
@@ -22,7 +23,9 @@ function lock = lockProject(project, upgrade, force, frozen)
         lock = previous;
         return
     end
+    started = tic;
     lock = uvm.internal.resolve(project, previous, upgrade);
     uvm.internal.writeLock(project.lockFile, lock);
-    uvm.internal.say('Resolved %d package(s)', numel(lock.packages));
+    n = numel(lock.packages);
+    uvm.internal.say('Resolved %d package%s in %.1fs', n, repmat('s', 1, n ~= 1), toc(started));
 end

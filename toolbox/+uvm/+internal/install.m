@@ -5,6 +5,7 @@ function install(project, lock)
 
     entries = uvm.internal.packagePaths(project.root, project.manifest.paths, project.manifest.name);
     installed = 0;
+    started = tic;
     for p = lock.packages(:)'
         dest = uvm.internal.packageDir(p, project.root);
         if strcmp(p.kind, 'path')
@@ -18,7 +19,7 @@ function install(project, lock)
         entries = [entries, uvm.internal.packagePaths(dest, p.paths, p.name)]; %#ok<AGROW>
     end
     if installed > 0
-        uvm.internal.say('Installed %d package(s)', installed);
+        uvm.internal.say('Installed %d package%s in %.1fs', installed, repmat('s', 1, installed ~= 1), toc(started));
     end
 
     stateDir = fullfile(project.root, '.uvm');

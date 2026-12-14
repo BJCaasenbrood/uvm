@@ -5,7 +5,8 @@ function project = loadProject(startDir)
 
     root = uvm.internal.findRoot(startDir);
     if isempty(root)
-        error('uvm:noProject', 'No uvm.json found in "%s" or its parents. Run "uvm init" first.', startDir);
+        error('uvm:noProject', 'No uvm.json found in "%s" or its parents. Run "%s" first.', startDir, ...
+            uvm.internal.style('command', 'uvm init'));
     end
     project.root = root;
     project.manifestFile = fullfile(root, 'uvm.json');

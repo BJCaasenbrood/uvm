@@ -104,12 +104,7 @@ function varargout = uvm(command, varargin)
             if opts.upgrade && opts.frozen
                 error('uvm:badArgs', '--upgrade and --frozen cannot be combined.');
             end
-            project = uvm.internal.loadProject(pwd);
-            before = uvm.internal.readLock(project.lockFile);
-            uvm.internal.syncProject(project, opts.upgrade, opts.frozen);
-            if opts.upgrade
-                reportChanges(before, uvm.internal.readLock(project.lockFile), {});
-            end
+            uvm.internal.syncProject(uvm.internal.loadProject(pwd), opts.upgrade, opts.frozen);
         case 'list'
             packages = cmdList(args, nargout > 0);
             if nargout > 0
@@ -281,6 +276,7 @@ function cmdAdd(args)
     end
 
     manifestBackup = fileread(project.manifestFile);
+    before = uvm.internal.readLock(project.lockFile);
     lockBackup = '';
     if isfile(project.lockFile)
         lockBackup = fileread(project.lockFile);
@@ -302,7 +298,7 @@ function cmdAdd(args)
                 uvm.internal.writeLock(project.lockFile, lock);
             end
         end
-        uvm.internal.syncProject(project, false, false);
+        uvm.internal.syncProject(project, false, false, before);
     catch err
         restoreFile(project.manifestFile, manifestBackup);
         restoreFile(project.lockFile, lockBackup);
@@ -318,7 +314,6 @@ function cmdAdd(args)
         end
         rethrow(err);
     end
-    uvm.internal.say('Added %s', name);
 end
 
 function url = findOnGithub(name, yes)
@@ -372,7 +367,6 @@ function cmdRemove(args)
     raw.dependencies = rmfield(raw.dependencies, name);
     uvm.internal.writeManifest(project.manifestFile, raw);
     uvm.internal.syncProject(uvm.internal.loadProject(project.root), false, false);
-    uvm.internal.say('Removed %s', name);
 end
 
 function changes = cmdUpdate(args)
@@ -383,7 +377,7 @@ function changes = cmdUpdate(args)
         lock = uvm.internal.resolve(project, before, true);
     else
         if isempty(before)
-            error('uvm:notLocked', 'No uvm.lock yet. Run "uvm sync" first.');
+            error('uvm:notLocked', 'No uvm.lock yet. Run "%s" first.', uvm.internal.style('command', 'uvm sync'));
         end
         unknown = setdiff(names, {before.packages.name});
         if ~isempty(unknown)
@@ -395,40 +389,24 @@ function changes = cmdUpdate(args)
     end
     uvm.internal.writeLock(project.lockFile, lock);
     uvm.internal.install(project, lock);
-    uvm.internal.checkEnvironment(project, lock);
-    uvm.internal.activate(project.root);
-    changes = reportChanges(before, lock, names);
-end
-
-function changes = reportChanges(before, after, focus)
-%REPORTCHANGES  Print what an update changed; FOCUS names the packages asked about.
-    changes = uvm.internal.lockChanges(before, after);
-    moved = changes(~strcmp({changes.change}, 'unchanged'));
-    for c = moved(:)'
-        switch c.change
-            case 'updated'
-                uvm.internal.say('Updated %s %s -> %s', c.name, c.from, c.to);
-            case 'added'
-                uvm.internal.say('Added %s %s', c.name, c.to);
-            otherwise
-                uvm.internal.say('Removed %s %s', c.name, c.from);
-        end
-    end
-    if isempty(moved)
-        if isempty(focus)
+    changes = uvm.internal.printChanges(before, lock);
+    if all(strcmp({changes.change}, 'unchanged'))
+        if isempty(names)
             uvm.internal.say('Everything is up to date.');
         end
-        for c = changes(ismember({changes.name}, focus))
+        for c = changes(ismember({changes.name}, names))
             uvm.internal.say('%s is up to date (%s)', c.name, c.to);
         end
     end
+    uvm.internal.checkEnvironment(project, lock);
+    uvm.internal.activate(project.root);
 end
 
 function rows = cmdOutdated(returnOnly)
     project = uvm.internal.loadProject(pwd);
     current = uvm.internal.readLock(project.lockFile);
     if isempty(current)
-        error('uvm:notLocked', 'No uvm.lock yet. Run "uvm sync" first.');
+        error('uvm:notLocked', 'No uvm.lock yet. Run "%s" first.', uvm.internal.style('command', 'uvm sync'));
     end
     wanted = uvm.internal.resolve(project, current, true);   % what "uvm update" would pick; not saved
     rows = struct('name', {}, 'current', {}, 'wanted', {}, 'latest', {});
@@ -458,12 +436,10 @@ function rows = cmdOutdated(returnOnly)
         fprintf('All packages are up to date.\n');
         return
     end
-    fprintf('%-20s %-22s %-22s %s\n', 'Package', 'Current', 'Wanted', 'Latest');
-    for r = rows(:)'
-        fprintf('%-20s %-22s %-22s %s\n', r.name, r.current, r.wanted, r.latest);
-    end
-    fprintf(['\nWanted is what "uvm update" installs within the constraints in uvm.json. To move to a\n' ...
-        'newer Latest, widen the constraint, e.g. uvm add NAME@^4.\n']);
+    printTable({'Package', 'Current', 'Wanted', 'Latest'}, ...
+        [{rows.name}', {rows.current}', {rows.wanted}', {rows.latest}']);
+    fprintf(['\nWanted is what "%s" installs within the constraints in uvm.json. To move to a\n' ...
+        'newer Latest, widen the constraint, e.g. uvm add NAME@^4.\n'], uvm.internal.style('command', 'uvm update'));
 end
 
 function folder = cmdWhere(args, returnOnly)
@@ -474,7 +450,7 @@ function folder = cmdWhere(args, returnOnly)
     project = uvm.internal.loadProject(pwd);
     lock = uvm.internal.readLock(project.lockFile);
     if isempty(lock)
-        error('uvm:notLocked', 'No uvm.lock yet. Run "uvm sync" first.');
+        error('uvm:notLocked', 'No uvm.lock yet. Run "%s" first.', uvm.internal.style('command', 'uvm sync'));
     end
     p = lock.packages(strcmp({lock.packages.name}, positional{1}));
     if isempty(p)
@@ -527,7 +503,7 @@ function results = cmdSearch(args, returnOnly)
     titles = struct('registry', 'Registries', 'github', 'GitHub (MATLAB repositories)', ...
         'fex', 'File Exchange');
     for s = chosen
-        fprintf('\n%s\n', titles.(s{1}));
+        fprintf('\n%s\n', uvm.internal.style('bold', titles.(s{1})));
         found = results(strcmp({results.source}, s{1}));
         if any(strcmp(failed, s{1}))
             fprintf('  unavailable (see the warning above)\n');
@@ -542,14 +518,15 @@ function results = cmdSearch(args, returnOnly)
             if ~isempty(r.note)
                 header = sprintf('%s  [%s]', header, r.note);
             end
-            fprintf('  %s\n', header);
+            fprintf('  %s%s\n', uvm.internal.style('bold', r.name), header(numel(r.name) + 1:end));
             if ~isempty(r.description)
                 fprintf('      %s\n', shorten(r.description, 90));
             end
             if isempty(r.add)
-                fprintf('      %s  (not installable with uvm yet)\n', r.url);
+                page = uvm.internal.style('link', r.url, sprintf('web(''%s'', ''-browser'')', r.url));
+                fprintf('      %s  (not installable with uvm yet)\n', page);
             else
-                fprintf('      %s\n', r.add);
+                fprintf('      %s\n', uvm.internal.style('command', r.add));
             end
         end
     end
@@ -567,7 +544,7 @@ function packages = cmdList(args, returnOnly)
     project = uvm.internal.loadProject(pwd);
     lock = uvm.internal.readLock(project.lockFile);
     if isempty(lock)
-        error('uvm:notLocked', 'No uvm.lock yet. Run "uvm sync" first.');
+        error('uvm:notLocked', 'No uvm.lock yet. Run "%s" first.', uvm.internal.style('command', 'uvm sync'));
     end
     packages = lock.packages;
     folders = arrayfun(@(p) uvm.internal.packageDir(p, project.root), packages, 'UniformOutput', false);
@@ -587,14 +564,20 @@ function packages = cmdList(args, returnOnly)
     if opts.paths
         last = 'Path';
     end
-    fprintf('%-20s %-24s %-10s %s\n', 'Package', 'Version', 'Commit', last);
-    for p = packages(:)'
+    rows = cell(numel(packages), 4);
+    links = cell(numel(packages), 1);
+    for i = 1:numel(packages)
+        p = packages(i);
         where = p.source;
         if opts.paths
             where = p.path;
         end
-        fprintf('%-20s %-24s %-10s %s\n', p.name, uvm.internal.versionLabel(p), p.commit(1:min(8, end)), where);
+        rows(i, :) = {p.name, uvm.internal.versionLabel(p), p.commit(1:min(8, end)), where};
+        if startsWith(p.source, 'https://')
+            links{i} = sprintf('web(''%s'', ''-browser'')', regexprep(p.source, '\.git$', ''));
+        end
     end
+    printTable({'Package', 'Version', 'Commit', last}, rows, links);
 end
 
 function cmdRun(args)
@@ -933,6 +916,23 @@ function name = nameFromUrl(url)
     url = regexprep(url, '\.git$', '');
     parts = regexp(url, '[\\/:]', 'split');
     name = matlab.lang.makeValidName(parts{end});
+end
+
+function printTable(headers, rows, links)
+%PRINTTABLE  Columns as wide as their longest entry, with a bold header.
+%   LINKS (optional) holds a command per row for its first cell ('' for none).
+    widths = max(cellfun(@numel, [headers; rows]), [], 1);
+    pad = @(cells) strjoin(cellfun(@(c, w) [c, repmat(' ', 1, w - numel(c))], ...
+        cells, num2cell(widths), 'UniformOutput', false), '  ');
+    fprintf('%s\n', uvm.internal.style('bold', deblank(pad(headers))));
+    for i = 1:size(rows, 1)
+        line = pad(rows(i, :));
+        if nargin > 2 && ~isempty(links{i})
+            % Padding is counted on the plain text, so the link markup cannot shift columns.
+            line = [uvm.internal.style('link', rows{i, 1}, links{i}), line(numel(rows{i, 1}) + 1:end)];
+        end
+        fprintf('%s\n', deblank(line));
+    end
 end
 
 function name = folderPackageName(folder)
